@@ -6,8 +6,9 @@ import { createAuthMiddleware } from './middleware/auth.js';
 import healthRouter from './routes/health.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createAdminRouter } from './routes/admin.js';
+import { createMatchesRouter } from './routes/matches.js';
 
-export function createApp({ clientOrigin, env, prismaClient } = {}) {
+export function createApp({ clientOrigin, env, prismaClient, simulator } = {}) {
   const resolvedEnv = env ?? loadEnv();
   const db = prismaClient ?? prisma;
   const app = express();
@@ -29,6 +30,12 @@ export function createApp({ clientOrigin, env, prismaClient } = {}) {
     requireAuth,
   }));
   app.use('/api/admin', createAdminRouter({ requireAuth, requireRole }));
+  app.use('/api/matches', createMatchesRouter({
+    prisma: db,
+    requireAuth,
+    requireRole,
+    simulator,
+  }));
 
   app.use((err, _req, res, next) => {
     if (res.headersSent) {

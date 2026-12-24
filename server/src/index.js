@@ -1,11 +1,38 @@
 import http from 'node:http';
 import { loadEnv } from './config/env.js';
+import { prisma } from './lib/prisma.js';
 import { createApp } from './app.js';
+import { ensureDemoMatch } from './services/matchService.js';
+import { createSimulatorManager } from './services/simulatorService.js';
+import { createWsHub } from './ws/wsServer.js';
 
 const env = loadEnv();
-const app = createApp({ clientOrigin: env.CLIENT_ORIGIN, env });
-const server = http.createServer(app);
+const server = http.createServer();
+const wsHub = createWsHub({ server, prisma });
+const simulator = createSimulatorManager({
+  prisma,
+  onBall: (matchId, ball) => wsHub.broadcastBall(matchId, ball),
+});
 
-server.listen(env.PORT, () => {
-  console.log(`KRikbuzz Live server listening on port ${env.PORT}`);
+const app = createApp({
+  clientOrigin: env.CLIENT_ORIGIN,
+  env,
+  prismaClient: prisma,
+  simulator,
+});
+
+server.on('request', app);
+
+async function start() {
+  await ensureDemoMatch(prisma);
+  simulator.startSimulator('demo', { intervalMs: 2500 });
+
+  server.listen(env.PORT, () => {
+    console.log(`KRikbuzz Live server listening on port ${env.PORT}`);
+  });
+}
+
+start().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
 });
