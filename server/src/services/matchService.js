@@ -1,3 +1,5 @@
+import { resolveOverPredictions } from './predictionService.js';
+
 const matchLocks = new Map();
 
 /**
@@ -114,6 +116,13 @@ export async function recordBall(prisma, matchId, delivery) {
       });
     });
 
-    return formatBall(created);
+    const formatted = formatBall(created);
+
+    // If this legal delivery completes the 6th legal ball of the over, score predictions.
+    if (created.isLegal && created.ballInOver === 6) {
+      await resolveOverPredictions(prisma, matchId, created.innings, created.over);
+    }
+
+    return formatted;
   });
 }

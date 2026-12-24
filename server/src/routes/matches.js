@@ -1,5 +1,13 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { computeScoreboard, formatBall } from '../services/matchService.js';
+import { getMatchLeaderboard } from '../services/predictionService.js';
+
+const predictionSchema = z.object({
+  innings: z.number().int().min(1).max(2),
+  over: z.number().int().min(1),
+  bucket: z.enum(['0-5', '6-10', '11+']),
+});
 
 export function createMatchesRouter({ prisma, requireAuth, requireRole, simulator }) {
   const router = Router();
@@ -74,6 +82,79 @@ export function createMatchesRouter({ prisma, requireAuth, requireRole, simulato
 
       const ball = await simulator.generateAndPersistNextBall(id);
       return res.status(200).json({ ball });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/:id/predictions', requireAuth, requireRole('fan'), async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const parsed = predictionSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: 'Validation failed',
+          details: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+        });
+      }
+
+      const { innings, over, bucket } = parsed.data;
+      const match = await prisma.match.findUnique({ where: { id } });
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+
+      const [overStarted, laterInningsStarted] = await Promise.all([
+        prisma.ball.findFirst({
+          where: { matchId: id, innings, over },
+          select: { id: true },
+        }),
+        prisma.ball.findFirst({
+          where: { matchId: id, innings: { gt: innings } },
+          select: { id: true },
+        }),
+      ]);
+
+      if (overStarted || laterInningsStarted) {
+        return res.status(409).json({
+          error: 'Over has already started; predictions are locked',
+        });
+      }
+
+      try {
+        const prediction = await prisma.prediction.create({
+          data: {
+            userId: req.user.id,
+            matchId: id,
+            innings,
+            over,
+            bucket,
+          },
+        });
+        return res.status(201).json({ prediction });
+      } catch (err) {
+        if (err?.code === 'P2002') {
+          return res.status(409).json({
+            error: 'Prediction already submitted for this over',
+          });
+        }
+        throw err;
+      }
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.get('/:id/leaderboard', async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const match = await prisma.match.findUnique({ where: { id } });
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+
+      const leaderboard = await getMatchLeaderboard(prisma, id);
+      return res.status(200).json({ matchId: id, leaderboard });
     } catch (err) {
       return next(err);
     }
