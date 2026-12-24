@@ -1,0 +1,48 @@
+import express from 'express';
+import cors from 'cors';
+import { loadEnv } from './config/env.js';
+import { prisma } from './lib/prisma.js';
+import { createAuthMiddleware } from './middleware/auth.js';
+import healthRouter from './routes/health.js';
+import { createAuthRouter } from './routes/auth.js';
+import { createAdminRouter } from './routes/admin.js';
+
+export function createApp({ clientOrigin, env, prismaClient } = {}) {
+  const resolvedEnv = env ?? loadEnv();
+  const db = prismaClient ?? prisma;
+  const app = express();
+  const { requireAuth, requireRole } = createAuthMiddleware({
+    prisma: db,
+    jwtSecret: resolvedEnv.JWT_SECRET,
+  });
+
+  app.use(cors({
+    origin: clientOrigin ?? resolvedEnv.CLIENT_ORIGIN,
+    credentials: true,
+  }));
+  app.use(express.json());
+
+  app.use('/api', healthRouter);
+  app.use('/api/auth', createAuthRouter({
+    prisma: db,
+    jwtSecret: resolvedEnv.JWT_SECRET,
+    requireAuth,
+  }));
+  app.use('/api/admin', createAdminRouter({ requireAuth, requireRole }));
+
+  app.use((err, _req, res, next) => {
+    if (res.headersSent) {
+      return next(err);
+    }
+    if (err?.type === 'entity.parse.failed') {
+      return res.status(400).json({
+        error: 'Validation failed',
+        details: ['body: Request body must be valid JSON'],
+      });
+    }
+    console.error(`Unhandled error: ${err?.name ?? 'Error'}`);
+    return res.status(500).json({ error: 'Internal server error' });
+  });
+
+  return app;
+}
