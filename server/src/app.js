@@ -7,10 +7,22 @@ import healthRouter from './routes/health.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createAdminRouter } from './routes/admin.js';
 import { createMatchesRouter } from './routes/matches.js';
+import { createSlidingWindowLimiter } from './services/rateLimitService.js';
+import { createGeminiModerator } from './services/moderationService.js';
 
-export function createApp({ clientOrigin, env, prismaClient, simulator } = {}) {
+export function createApp({
+  clientOrigin,
+  env,
+  prismaClient,
+  simulator,
+  chatRateLimiter,
+  moderator,
+  onChat,
+} = {}) {
   const resolvedEnv = env ?? loadEnv();
   const db = prismaClient ?? prisma;
+  const resolvedLimiter = chatRateLimiter ?? createSlidingWindowLimiter({ maxRequests: 5, windowMs: 10_000 });
+  const resolvedModerator = moderator ?? createGeminiModerator({ apiKey: resolvedEnv.GEMINI_API_KEY });
   const app = express();
   const { requireAuth, requireRole } = createAuthMiddleware({
     prisma: db,
@@ -35,6 +47,9 @@ export function createApp({ clientOrigin, env, prismaClient, simulator } = {}) {
     requireAuth,
     requireRole,
     simulator,
+    chatRateLimiter: resolvedLimiter,
+    moderator: resolvedModerator,
+    onChat,
   }));
 
   app.use((err, _req, res, next) => {

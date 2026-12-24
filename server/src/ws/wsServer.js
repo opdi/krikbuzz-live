@@ -39,6 +39,18 @@ export function createWsHub({ server, prisma }) {
     }
   }
 
+  function broadcastChat(matchId, chatMessage) {
+    const room = rooms.get(matchId);
+    if (!room) return;
+
+    const payload = JSON.stringify({ type: 'chat', ...chatMessage });
+    for (const client of room) {
+      if (client.state === 'live' && client.ws.readyState === 1) {
+        client.ws.send(payload);
+      }
+    }
+  }
+
   server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url, `http://${request.headers.host ?? 'localhost'}`);
     if (url.pathname !== '/ws') {
@@ -131,6 +143,7 @@ export function createWsHub({ server, prisma }) {
   return {
     wss,
     broadcastBall,
+    broadcastChat,
     close,
   };
 }

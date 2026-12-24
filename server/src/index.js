@@ -19,6 +19,7 @@ const app = createApp({
   env,
   prismaClient: prisma,
   simulator,
+  onChat: (matchId, chatPayload) => wsHub.broadcastChat(matchId, chatPayload),
 });
 
 server.on('request', app);

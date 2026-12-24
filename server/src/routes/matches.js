@@ -9,7 +9,19 @@ const predictionSchema = z.object({
   bucket: z.enum(['0-5', '6-10', '11+']),
 });
 
-export function createMatchesRouter({ prisma, requireAuth, requireRole, simulator }) {
+const chatSchema = z.object({
+  text: z.string().trim().min(1, 'Message text is required').max(500, 'Message text must be at most 500 characters'),
+});
+
+export function createMatchesRouter({
+  prisma,
+  requireAuth,
+  requireRole,
+  simulator,
+  chatRateLimiter,
+  moderator,
+  onChat,
+}) {
   const router = Router();
 
   router.get('/', async (_req, res, next) => {
@@ -155,6 +167,73 @@ export function createMatchesRouter({ prisma, requireAuth, requireRole, simulato
 
       const leaderboard = await getMatchLeaderboard(prisma, id);
       return res.status(200).json({ matchId: id, leaderboard });
+    } catch (err) {
+      return next(err);
+    }
+  });
+
+  router.post('/:id/chat', requireAuth, requireRole('fan'), async (req, res, next) => {
+    try {
+      const { id } = req.params;
+      const parsed = chatSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: 'Validation failed',
+          details: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+        });
+      }
+
+      const match = await prisma.match.findUnique({ where: { id } });
+      if (!match) {
+        return res.status(404).json({ error: 'Match not found' });
+      }
+
+      if (chatRateLimiter) {
+        const rate = chatRateLimiter.consume(req.user.id);
+        if (!rate.allowed) {
+          return res.status(429).json({
+            error: 'Rate limit exceeded: maximum 5 messages per 10 seconds',
+            retryAfterMs: rate.retryAfterMs,
+          });
+        }
+      }
+
+      if (!moderator) {
+        return res.status(503).json({ error: 'Moderation service unavailable' });
+      }
+
+      const modResult = await moderator(parsed.data.text);
+      if (!modResult.allowed) {
+        const status = modResult.unavailable ? 503 : 422;
+        return res.status(status).json({
+          error: modResult.reason ?? 'Message rejected by moderation',
+        });
+      }
+
+      const saved = await prisma.chatMessage.create({
+        data: {
+          matchId: id,
+          userId: req.user.id,
+          text: parsed.data.text,
+        },
+        include: {
+          user: { select: { name: true } },
+        },
+      });
+
+      const chatPayload = {
+        id: saved.id,
+        matchId: saved.matchId,
+        text: saved.text,
+        senderName: saved.user.name,
+        createdAt: saved.createdAt,
+      };
+
+      if (onChat) {
+        onChat(id, chatPayload);
+      }
+
+      return res.status(201).json({ message: chatPayload });
     } catch (err) {
       return next(err);
     }
