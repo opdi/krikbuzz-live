@@ -5,13 +5,22 @@ import { createApp } from './app.js';
 import { ensureDemoMatch } from './services/matchService.js';
 import { createSimulatorManager } from './services/simulatorService.js';
 import { createWsHub } from './ws/wsServer.js';
+import { createCommentaryService } from './services/commentaryService.js';
 
 const env = loadEnv();
 const server = http.createServer();
 const wsHub = createWsHub({ server, prisma });
+const commentaryService = createCommentaryService({
+  prisma,
+  apiKey: env.GEMINI_API_KEY,
+  onCommentary: (matchId, payload) => wsHub.broadcastCommentary(matchId, payload),
+});
 const simulator = createSimulatorManager({
   prisma,
-  onBall: (matchId, ball) => wsHub.broadcastBall(matchId, ball),
+  onBall: (matchId, ball) => {
+    wsHub.broadcastBall(matchId, ball);
+    commentaryService.enqueueCommentary(matchId, ball);
+  },
 });
 
 const app = createApp({

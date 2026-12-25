@@ -2,7 +2,7 @@ import { WebSocketServer } from 'ws';
 import { formatBall } from '../services/matchService.js';
 
 const MAX_REPLAY_BUFFER = 500;
-const MAX_CHAT_BUFFER = 200;
+const MAX_EVENT_BUFFER = 200;
 
 export function createWsHub({ server, prisma }) {
   const wss = new WebSocketServer({ noServer: true });
@@ -47,8 +47,24 @@ export function createWsHub({ server, prisma }) {
     const payload = JSON.stringify({ type: 'chat', ...chatMessage });
     for (const client of room) {
       if (client.state === 'replaying') {
-        if (client.chatBuffer.length < MAX_CHAT_BUFFER) {
-          client.chatBuffer.push(payload);
+        if (client.eventBuffer.length < MAX_EVENT_BUFFER) {
+          client.eventBuffer.push(payload);
+        }
+      } else if (client.state === 'live' && client.ws.readyState === 1) {
+        client.ws.send(payload);
+      }
+    }
+  }
+
+  function broadcastCommentary(matchId, { ballSeq, text }) {
+    const room = rooms.get(matchId);
+    if (!room) return;
+
+    const payload = JSON.stringify({ type: 'commentary', ballSeq, text });
+    for (const client of room) {
+      if (client.state === 'replaying') {
+        if (client.eventBuffer.length < MAX_EVENT_BUFFER) {
+          client.eventBuffer.push(payload);
         }
       } else if (client.state === 'live' && client.ws.readyState === 1) {
         client.ws.send(payload);
@@ -90,7 +106,7 @@ export function createWsHub({ server, prisma }) {
         ws,
         state: 'replaying',
         buffer: [],
-        chatBuffer: [],
+        eventBuffer: [],
         sentSeqs: new Set(),
         lastSentSeq: since,
       };
@@ -131,12 +147,12 @@ export function createWsHub({ server, prisma }) {
       }
       client.buffer = [];
 
-      for (const chatPayload of client.chatBuffer) {
+      for (const bufferedEvent of client.eventBuffer) {
         if (ws.readyState === 1) {
-          ws.send(chatPayload);
+          ws.send(bufferedEvent);
         }
       }
-      client.chatBuffer = [];
+      client.eventBuffer = [];
       client.state = 'live';
     } catch (err) {
       console.error('WebSocket connection error:', err?.message ?? err);
@@ -157,6 +173,7 @@ export function createWsHub({ server, prisma }) {
     wss,
     broadcastBall,
     broadcastChat,
+    broadcastCommentary,
     close,
   };
 }
