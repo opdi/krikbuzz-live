@@ -2,6 +2,7 @@ import { WebSocketServer } from 'ws';
 import { formatBall } from '../services/matchService.js';
 
 const MAX_REPLAY_BUFFER = 500;
+const MAX_CHAT_BUFFER = 200;
 
 export function createWsHub({ server, prisma }) {
   const wss = new WebSocketServer({ noServer: true });
@@ -45,7 +46,11 @@ export function createWsHub({ server, prisma }) {
 
     const payload = JSON.stringify({ type: 'chat', ...chatMessage });
     for (const client of room) {
-      if (client.state === 'live' && client.ws.readyState === 1) {
+      if (client.state === 'replaying') {
+        if (client.chatBuffer.length < MAX_CHAT_BUFFER) {
+          client.chatBuffer.push(payload);
+        }
+      } else if (client.state === 'live' && client.ws.readyState === 1) {
         client.ws.send(payload);
       }
     }
@@ -85,6 +90,7 @@ export function createWsHub({ server, prisma }) {
         ws,
         state: 'replaying',
         buffer: [],
+        chatBuffer: [],
         sentSeqs: new Set(),
         lastSentSeq: since,
       };
@@ -124,6 +130,13 @@ export function createWsHub({ server, prisma }) {
         }
       }
       client.buffer = [];
+
+      for (const chatPayload of client.chatBuffer) {
+        if (ws.readyState === 1) {
+          ws.send(chatPayload);
+        }
+      }
+      client.chatBuffer = [];
       client.state = 'live';
     } catch (err) {
       console.error('WebSocket connection error:', err?.message ?? err);

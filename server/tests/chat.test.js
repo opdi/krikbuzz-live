@@ -202,3 +202,100 @@ test('Accepted chat messages are broadcast via WebSocket to the same match only 
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('Admin users cannot submit fan chat (403)', async () => {
+  const app = createApp({
+    prismaClient: prisma,
+    moderator: async () => ({ allowed: true, unavailable: false }),
+  });
+
+  const adminUser = await prisma.user.create({
+    data: {
+      email: 'm5-admin@example.com',
+      passwordHash: '$2b$10$abcdefghijklmnopqrstuv',
+      name: 'Admin User',
+      role: 'admin',
+    },
+  });
+
+  const { default: jwt } = await import('jsonwebtoken');
+  const env = (await import('../src/config/env.js')).loadEnv();
+  const adminToken = jwt.sign({ sub: adminUser.id, role: 'admin' }, env.JWT_SECRET, { expiresIn: '1h' });
+
+  const res = await request(app)
+    .post(`/api/matches/${MATCH_A}/chat`)
+    .set('Authorization', `Bearer ${adminToken}`)
+    .send({ text: 'Hello from admin' });
+  assert.equal(res.status, 403);
+});
+
+test('Rate limiter tracks users independently and cleans up expired inactive entries', () => {
+  let now = 1_000_000;
+  const limiter = createSlidingWindowLimiter({ maxRequests: 5, windowMs: 10_000, nowFn: () => now });
+
+  for (let i = 0; i < 5; i += 1) {
+    assert.equal(limiter.consume('user-1').allowed, true);
+  }
+  assert.equal(limiter.consume('user-1').allowed, false);
+  assert.equal(limiter.consume('user-2').allowed, true);
+  assert.equal(limiter.size(), 2);
+
+  // Advance past window; consuming for user-3 prunes inactive user-1 and user-2
+  now += 10_001;
+  assert.equal(limiter.consume('user-3').allowed, true);
+  assert.equal(limiter.size(), 1);
+});
+
+test('Chat event arriving while WebSocket client is replaying is buffered and delivered', async () => {
+  const server = http.createServer();
+  let replayStartedResolve;
+  const replayStarted = new Promise((r) => { replayStartedResolve = r; });
+
+  const slowPrisma = {
+    match: {
+      findUnique: async (args) => prisma.match.findUnique(args),
+    },
+    ball: {
+      findMany: async (args) => {
+        replayStartedResolve();
+        await new Promise((r) => setTimeout(r, 150));
+        return prisma.ball.findMany(args);
+      },
+    },
+  };
+  const wsHub = createWsHub({ server, prisma: slowPrisma });
+  await new Promise((resolve) => server.listen(0, resolve));
+  const { port } = server.address();
+
+  try {
+    const received = [];
+    let firstMsgResolve;
+    const firstMsg = new Promise((r) => { firstMsgResolve = r; });
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws?matchId=${MATCH_A}&since=0`);
+    ws.on('message', (d) => {
+      received.push(JSON.parse(d.toString()));
+      firstMsgResolve();
+    });
+
+    await replayStarted;
+    wsHub.broadcastChat(MATCH_A, {
+      id: 'chat-during-replay',
+      matchId: MATCH_A,
+      text: 'Buffered chat!',
+      senderName: 'Fan Replay',
+      createdAt: new Date().toISOString(),
+    });
+
+    await Promise.race([
+      firstMsg,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Timed out waiting for buffered chat')), 3000)),
+    ]);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].type, 'chat');
+    assert.equal(received[0].id, 'chat-during-replay');
+    ws.close();
+  } finally {
+    wsHub.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
