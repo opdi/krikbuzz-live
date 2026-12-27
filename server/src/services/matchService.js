@@ -1,4 +1,4 @@
-import { resolveOverPredictions } from './predictionService.js';
+import { resolveOverPredictions, resolveEndedInningsPredictions } from './predictionService.js';
 
 const matchLocks = new Map();
 
@@ -118,9 +118,20 @@ export async function recordBall(prisma, matchId, delivery) {
 
     const formatted = formatBall(created);
 
-    // If this legal delivery completes the 6th legal ball of the over, score predictions.
+    // Resolve predictions on over completion or innings end (all-out / 20 overs)
+    const inningsBalls = await prisma.ball.findMany({
+      where: { matchId, innings: created.innings },
+      select: { isLegal: true, isWicket: true },
+    });
+    const legalInInnings = inningsBalls.filter((b) => b.isLegal).length;
+    const wicketsInInnings = inningsBalls.filter((b) => b.isWicket).length;
+    const inningsEnded = legalInInnings >= 120 || wicketsInInnings >= 10;
+
     if (created.isLegal && created.ballInOver === 6) {
       await resolveOverPredictions(prisma, matchId, created.innings, created.over);
+    }
+    if (inningsEnded) {
+      await resolveEndedInningsPredictions(prisma, matchId, created.innings, created.over);
     }
 
     return formatted;

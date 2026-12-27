@@ -1,123 +1,108 @@
-import { useEffect, useRef, useState } from 'react';
+import { Navigate, Route, Routes } from 'react-router-dom';
+import AuthForm from './components/AuthForm.jsx';
+import MatchHeader from './components/MatchHeader.jsx';
+import MatchSelector from './components/MatchSelector.jsx';
+import ScoreboardCard from './components/ScoreboardCard.jsx';
+import BallFeed from './components/BallFeed.jsx';
+import PredictionPanel from './components/PredictionPanel.jsx';
+import LeaderboardPanel from './components/LeaderboardPanel.jsx';
+import FanChatPanel from './components/FanChatPanel.jsx';
+import AskMatchPanel from './components/AskMatchPanel.jsx';
+import { useAuthStore } from './store/useAuthStore.js';
+import { useMatchStore } from './store/useMatchStore.js';
+import { useMatchSocket } from './ws/useMatchSocket.js';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000';
-const WS_BASE = import.meta.env.VITE_WS_BASE_URL || 'ws://localhost:4000';
+function MatchCentrePage() {
+  const user = useAuthStore((s) => s.user);
+  const logout = useAuthStore((s) => s.logout);
 
-export default function App() {
-  const [matches, setMatches] = useState([]);
-  const [balls, setBalls] = useState([]);
-  const [wsStatus, setWsStatus] = useState('disconnected');
-  const [error, setError] = useState('');
-  const lastSeqRef = useRef(0);
+  const matches = useMatchStore((s) => s.matches);
+  const selectedMatchId = useMatchStore((s) => s.selectedMatchId);
+  const currentInnings = useMatchStore((s) => s.currentInnings);
+  const balls = useMatchStore((s) => s.balls);
+  const scoreboard = useMatchStore((s) => s.scoreboard);
+  const wsStatus = useMatchStore((s) => s.wsStatus);
+  const loading = useMatchStore((s) => s.loading);
+  const error = useMatchStore((s) => s.error);
 
-  useEffect(() => {
-    let active = true;
-    let ws;
-
-    async function init() {
-      try {
-        const res = await fetch(`${API_BASE}/api/matches`);
-        if (!res.ok) throw new Error(`Matches failed: ${res.status}`);
-        const data = await res.json();
-        if (!active) return;
-        setMatches(data.matches ?? []);
-
-        const ballsRes = await fetch(`${API_BASE}/api/matches/demo/balls?since=0`);
-        if (ballsRes.ok) {
-          const ballsData = await ballsRes.json();
-          if (!active) return;
-          const initialBalls = ballsData.balls ?? [];
-          setBalls(initialBalls);
-          if (initialBalls.length > 0) {
-            lastSeqRef.current = initialBalls[initialBalls.length - 1].seq;
-          }
-        }
-
-        ws = new WebSocket(`${WS_BASE}/ws?matchId=demo&since=${lastSeqRef.current}`);
-        ws.onopen = () => active && setWsStatus('connected');
-        ws.onclose = () => active && setWsStatus('disconnected');
-        ws.onerror = () => active && setWsStatus('error');
-        ws.onmessage = (event) => {
-          if (!active) return;
-          const msg = JSON.parse(event.data);
-          if (msg.type === 'ball') {
-            setBalls((prev) => {
-              if (prev.some((b) => b.seq === msg.seq)) return prev;
-              lastSeqRef.current = Math.max(lastSeqRef.current, msg.seq);
-              return [...prev, msg];
-            });
-          }
-        };
-      } catch (err) {
-        if (active) setError(err.message);
-      }
-    }
-
-    init();
-    return () => {
-      active = false;
-      if (ws) ws.close();
-    };
-  }, []);
-
-  const demoMatch = matches.find((m) => m.id === 'demo');
+  const { switchMatch } = useMatchSocket();
+  const activeMatch = matches.find((m) => m.id === selectedMatchId) ?? null;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6">
-      <div className="max-w-3xl mx-auto space-y-6">
-        <header className="flex items-center justify-between border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-2xl font-bold">KRikbuzz Live</h1>
-            <p className="text-sm text-slate-400">Milestone 3 — Live Match &amp; WS Verification</p>
-          </div>
-          <span className="px-3 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-200">
-            WS: {wsStatus}
-          </span>
-        </header>
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+      <MatchHeader wsStatus={wsStatus} user={user} onLogout={logout} />
 
+      <main className="flex-1 w-full max-w-6xl mx-auto px-4 py-5 space-y-5">
         {error && (
-          <div className="p-3 rounded bg-red-950/60 border border-red-800 text-red-200 text-sm">
+          <div
+            role="alert"
+            className="rounded-xl bg-red-950/60 border border-red-800 px-4 py-3 text-sm text-red-200"
+          >
             {error}
           </div>
         )}
 
-        {demoMatch && (
-          <section className="p-4 rounded-lg bg-slate-900 border border-slate-800">
-            <h2 className="font-semibold text-lg">{demoMatch.title}</h2>
-            <p className="text-sm text-slate-400">
-              {demoMatch.teamA} vs {demoMatch.teamB} • Status: {demoMatch.status}
-            </p>
-            {demoMatch.scoreboard && (
-              <p className="mt-2 text-xl font-mono">
-                {demoMatch.scoreboard.runs}/{demoMatch.scoreboard.wickets} ({demoMatch.scoreboard.overs} ov, RR {demoMatch.scoreboard.runRate})
-              </p>
-            )}
-          </section>
+        {wsStatus === 'error' && !error && (
+          <div
+            role="status"
+            className="rounded-xl bg-amber-950/50 border border-amber-800 px-4 py-2.5 text-xs sm:text-sm text-amber-200"
+          >
+            Live stream connection interrupted. Attempting to reconnect automatically...
+          </div>
         )}
 
-        <section className="space-y-2">
-          <h3 className="font-semibold text-sm uppercase tracking-wider text-slate-400">
-            Live Balls ({balls.length})
-          </h3>
-          <div className="space-y-2 max-h-96 overflow-y-auto">
-            {[...balls].reverse().map((b) => (
-              <div
-                key={b.seq}
-                className="p-3 rounded bg-slate-900 border border-slate-800 flex items-center justify-between text-sm"
-              >
-                <span className="font-mono text-slate-400">
-                  #{b.seq} • {b.over}.{b.ball}
-                </span>
-                <span>
-                  {b.bowler} to {b.batsman} — {b.totalRuns} run(s)
-                  {b.extraType !== 'NONE' ? ` (${b.extraType})` : ''}
-                  {b.isWicket ? ' • WICKET!' : ''}
-                </span>
-              </div>
-            ))}
+        {loading && matches.length === 0 ? (
+          <div className="rounded-xl bg-slate-900 border border-slate-800 p-8 text-center text-sm text-slate-400">
+            Loading matches...
           </div>
-        </section>
-      </div>
+        ) : !loading && matches.length === 0 && error ? (
+          <div className="rounded-xl bg-slate-900 border border-red-900/60 p-8 text-center text-sm text-red-300">
+            Unable to load matches. Please check that the server is running and refresh the page.
+          </div>
+        ) : !loading && matches.length === 0 ? (
+          <div className="rounded-xl bg-slate-900 border border-slate-800 p-8 text-center text-sm text-slate-400">
+            No matches available right now.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-5 space-y-5">
+              <ScoreboardCard
+                match={activeMatch}
+                scoreboard={scoreboard}
+                currentInnings={currentInnings}
+                loading={loading && balls.length === 0}
+              />
+              <MatchSelector
+                matches={matches}
+                selectedMatchId={selectedMatchId}
+                onSelect={switchMatch}
+                disabled={loading}
+              />
+              <PredictionPanel match={activeMatch} />
+              <LeaderboardPanel matchId={selectedMatchId} />
+            </div>
+
+            <div className="lg:col-span-7 space-y-5">
+              <BallFeed balls={balls} loading={loading && balls.length === 0} />
+              <AskMatchPanel matchId={selectedMatchId} />
+              <FanChatPanel matchId={selectedMatchId} />
+            </div>
+          </div>
+        )}
+      </main>
     </div>
+  );
+}
+
+export default function App() {
+  const user = useAuthStore((s) => s.user);
+
+  return (
+    <Routes>
+      <Route path="/" element={<MatchCentrePage />} />
+      <Route path="/login" element={user ? <Navigate to="/" replace /> : <AuthForm mode="login" />} />
+      <Route path="/signup" element={user ? <Navigate to="/" replace /> : <AuthForm mode="signup" />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }

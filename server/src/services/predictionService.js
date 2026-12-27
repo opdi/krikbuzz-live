@@ -22,10 +22,12 @@ export function scorePrediction(predictedBucket, actualRuns) {
 }
 
 /**
- * Score all unresolved predictions for a completed over.
+ * Score all unresolved predictions for a completed or innings-ended over.
  * Idempotent: only updates predictions where isResolved === false.
+ * If inningsEnded is true and no balls were bowled in the over, awards 0 points
+ * so predictions for overs that never occurred do not remain pending forever.
  */
-export async function resolveOverPredictions(prisma, matchId, innings, over) {
+export async function resolveOverPredictions(prisma, matchId, innings, over, { inningsEnded = false } = {}) {
   return prisma.$transaction(async (tx) => {
     const overBalls = await tx.ball.findMany({
       where: { matchId, innings, over },
@@ -33,15 +35,27 @@ export async function resolveOverPredictions(prisma, matchId, innings, over) {
     });
 
     const legalCount = overBalls.filter((b) => b.isLegal).length;
-    if (legalCount < 6) {
+    if (legalCount < 6 && !inningsEnded) {
       return { resolved: 0, reason: 'OVER_INCOMPLETE' };
     }
 
-    const totalOverRuns = overBalls.reduce((sum, b) => sum + b.totalRuns, 0);
     const pending = await tx.prediction.findMany({
       where: { matchId, innings, over, isResolved: false },
     });
 
+    if (overBalls.length === 0) {
+      let resolvedCount = 0;
+      for (const pred of pending) {
+        const updated = await tx.prediction.updateMany({
+          where: { id: pred.id, isResolved: false },
+          data: { pointsAwarded: 0, isResolved: true },
+        });
+        resolvedCount += updated.count;
+      }
+      return { resolved: resolvedCount, totalOverRuns: 0, neverOccurred: true };
+    }
+
+    const totalOverRuns = overBalls.reduce((sum, b) => sum + b.totalRuns, 0);
     let resolvedCount = 0;
     for (const pred of pending) {
       const { points } = scorePrediction(pred.bucket, totalOverRuns);
@@ -54,6 +68,24 @@ export async function resolveOverPredictions(prisma, matchId, innings, over) {
 
     return { resolved: resolvedCount, totalOverRuns };
   });
+}
+
+/**
+ * Resolve any remaining unresolved predictions for an innings that has ended
+ * (e.g., partial final over + any future overs in that innings that will never occur).
+ */
+export async function resolveEndedInningsPredictions(prisma, matchId, innings, lastOver) {
+  await resolveOverPredictions(prisma, matchId, innings, lastOver, { inningsEnded: true });
+
+  const futureUnresolved = await prisma.prediction.findMany({
+    where: { matchId, innings, over: { gt: lastOver }, isResolved: false },
+    select: { over: true },
+    distinct: ['over'],
+  });
+
+  for (const row of futureUnresolved) {
+    await resolveOverPredictions(prisma, matchId, innings, row.over, { inningsEnded: true });
+  }
 }
 
 export async function getMatchLeaderboard(prisma, matchId) {

@@ -9,6 +9,7 @@ import { createAdminRouter } from './routes/admin.js';
 import { createMatchesRouter } from './routes/matches.js';
 import { createSlidingWindowLimiter } from './services/rateLimitService.js';
 import { createGeminiModerator } from './services/moderationService.js';
+import { createAskService } from './services/askService.js';
 
 export function createApp({
   clientOrigin,
@@ -18,11 +19,13 @@ export function createApp({
   chatRateLimiter,
   moderator,
   onChat,
+  askService,
 } = {}) {
   const resolvedEnv = env ?? loadEnv();
   const db = prismaClient ?? prisma;
   const resolvedLimiter = chatRateLimiter ?? createSlidingWindowLimiter({ maxRequests: 5, windowMs: 10_000 });
   const resolvedModerator = moderator ?? createGeminiModerator({ apiKey: resolvedEnv.GEMINI_API_KEY });
+  const resolvedAskService = askService ?? createAskService({ prisma: db, apiKey: resolvedEnv.GEMINI_API_KEY });
   const app = express();
   const { requireAuth, requireRole } = createAuthMiddleware({
     prisma: db,
@@ -50,6 +53,7 @@ export function createApp({
     chatRateLimiter: resolvedLimiter,
     moderator: resolvedModerator,
     onChat,
+    askService: resolvedAskService,
   }));
 
   app.use((err, _req, res, next) => {
