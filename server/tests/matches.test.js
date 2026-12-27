@@ -207,3 +207,141 @@ test('WebSocket delivers live balls to multiple clients and replays missed balls
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('Demo simulator resets only demo match after innings 2 completes and preserves other matches', async () => {
+  // Use an isolated in-memory store so an external server writing to Neon 'demo' cannot cause flakiness
+  const store = {
+    demo: {
+      match: { id: 'demo', title: 'Demo Match', teamA: 'India', teamB: 'Australia', status: 'LIVE', currentInnings: 1 },
+      balls: [],
+      predictions: [{ id: 'p1', matchId: 'demo' }],
+    },
+    other: {
+      match: { id: 'other-match', title: 'Other Match', teamA: 'India', teamB: 'Australia', status: 'LIVE', currentInnings: 1 },
+      balls: [{ seq: 1, matchId: 'other-match', innings: 1, isLegal: true, isWicket: false }],
+      predictions: [{ id: 'p2', matchId: 'other-match' }],
+    },
+  };
+
+  const mockPrisma = {
+    $transaction: async (fn) => fn(mockPrisma),
+    ball: {
+      findMany: async ({ where }) => (where.matchId === 'demo' ? [...store.demo.balls] : [...store.other.balls]),
+      findFirst: async ({ where }) => {
+        const list = where.matchId === 'demo' ? store.demo.balls : store.other.balls;
+        return list.length > 0 ? list[list.length - 1] : null;
+      },
+      create: async ({ data }) => {
+        const list = data.matchId === 'demo' ? store.demo.balls : store.other.balls;
+        list.push(data);
+        return data;
+      },
+      deleteMany: async ({ where }) => {
+        if (where.matchId === 'demo') store.demo.balls = [];
+        return { count: 0 };
+      },
+    },
+    prediction: {
+      findMany: async () => [],
+      deleteMany: async ({ where }) => {
+        if (where.matchId === 'demo') store.demo.predictions = [];
+        return { count: 0 };
+      },
+    },
+    match: {
+      update: async ({ where, data }) => {
+        if (where.id === 'demo') Object.assign(store.demo.match, data);
+        return store.demo.match;
+      },
+    },
+  };
+
+  const sim = createSimulatorManager({ prisma: mockPrisma });
+  const wicketOutcome = { batterRuns: 0, extras: 0, extraType: 'NONE', isLegal: true, isWicket: true, wicketType: 'BOWLED' };
+
+  // 10 wickets in innings 1
+  for (let i = 0; i < 10; i++) {
+    const b = await sim.generateAndPersistNextBall('demo', wicketOutcome);
+    assert.equal(b.innings, 1);
+  }
+
+  // 10 wickets in innings 2
+  for (let i = 0; i < 10; i++) {
+    const b = await sim.generateAndPersistNextBall('demo', wicketOutcome);
+    assert.equal(b.innings, 2);
+  }
+
+  // Next delivery triggers clean reset of demo match and starts cycle 2 at seq 1, innings 1
+  const firstOfNextCycle = await sim.generateAndPersistNextBall('demo', {
+    batterRuns: 4, extras: 0, extraType: 'NONE', isLegal: true, isWicket: false,
+  });
+  assert.equal(firstOfNextCycle.seq, 1);
+  assert.equal(firstOfNextCycle.innings, 1);
+  assert.equal(firstOfNextCycle.over, 1);
+  assert.equal(firstOfNextCycle.ballInOver, 1);
+  assert.equal(store.demo.balls.length, 1);
+  assert.equal(store.demo.predictions.length, 0);
+
+  // Other match data must remain untouched
+  assert.equal(store.other.balls.length, 1);
+  assert.equal(store.other.predictions.length, 1);
+});
+
+test('Simulator tracks strike rotation (odd runs, over end), incoming batters on wickets, and over-based bowler assignment', async () => {
+  await prisma.ball.deleteMany({ where: { matchId: TEST_MATCH_ID } });
+  const sim = createSimulatorManager({ prisma });
+
+  // Ball 1: 1 run (odd) -> R. Sharma scores 1, strike rotates to V. Kohli
+  const b1 = await sim.generateAndPersistNextBall(TEST_MATCH_ID, {
+    batterRuns: 1, extras: 0, extraType: 'NONE', isLegal: true, isWicket: false,
+  });
+  assert.equal(b1.batsman, 'R. Sharma');
+  assert.equal(b1.bowler, 'M. Starc');
+
+  // Ball 2: Wide -> V. Kohli still on strike, same bowler J. Bumrah, not legal
+  const b2 = await sim.generateAndPersistNextBall(TEST_MATCH_ID, {
+    batterRuns: 0, extras: 1, extraType: 'WIDE', isLegal: false, isWicket: false,
+  });
+  assert.equal(b2.batsman, 'V. Kohli');
+  assert.equal(b2.bowler, 'M. Starc');
+
+  // Ball 3: 4 runs (even) -> V. Kohli stays on strike
+  const b3 = await sim.generateAndPersistNextBall(TEST_MATCH_ID, {
+    batterRuns: 4, extras: 0, extraType: 'NONE', isLegal: true, isWicket: false,
+  });
+  assert.equal(b3.batsman, 'V. Kohli');
+
+  // Ball 4: Wicket -> V. Kohli out, S. Yadav comes in
+  const b4 = await sim.generateAndPersistNextBall(TEST_MATCH_ID, {
+    batterRuns: 0, extras: 0, extraType: 'NONE', isLegal: true, isWicket: true, wicketType: 'BOWLED',
+  });
+  assert.equal(b4.batsman, 'V. Kohli');
+
+  // Ball 5, 6, 7: 3 dot balls to finish over 1 -> S. Yadav faces all 3, then over-end rotates strike to R. Sharma
+  const b5 = await sim.generateAndPersistNextBall(TEST_MATCH_ID, {
+    batterRuns: 0, extras: 0, extraType: 'NONE', isLegal: true, isWicket: false,
+  });
+  const b6 = await sim.generateAndPersistNextBall(TEST_MATCH_ID, {
+    batterRuns: 0, extras: 0, extraType: 'NONE', isLegal: true, isWicket: false,
+  });
+  const b7 = await sim.generateAndPersistNextBall(TEST_MATCH_ID, {
+    batterRuns: 0, extras: 0, extraType: 'NONE', isLegal: true, isWicket: false,
+  });
+  assert.equal(b5.batsman, 'S. Yadav');
+  assert.equal(b6.batsman, 'S. Yadav');
+  assert.equal(b7.batsman, 'S. Yadav');
+  assert.equal(b7.bowler, 'M. Starc');
+
+  // Over 2 Ball 1: R. Sharma is on strike, new bowler M. Starc
+  const b8 = await sim.generateAndPersistNextBall(TEST_MATCH_ID, {
+    batterRuns: 2, extras: 0, extraType: 'NONE', isLegal: true, isWicket: false,
+  });
+  assert.equal(b8.over, 2);
+  assert.equal(b8.ballInOver, 1);
+  assert.equal(b8.batsman, 'R. Sharma');
+  assert.equal(b8.bowler, 'P. Cummins');
+
+  // Only 3 batters (V. Kohli, R. Sharma, S. Yadav) appeared for 1 wicket
+  const uniqueBatters = new Set([b1, b2, b3, b4, b5, b6, b7, b8].map((b) => b.batsman));
+  assert.equal(uniqueBatters.size, 3);
+});

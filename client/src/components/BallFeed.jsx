@@ -1,92 +1,110 @@
-function getBallBadge(ball) {
+function getEventBadge(ball) {
   if (ball.isWicket) {
-    return { label: 'W', className: 'bg-red-600 text-white' };
-  }
-  if (ball.extraType === 'WIDE') {
-    return { label: `${ball.totalRuns}WD`, className: 'bg-amber-900/90 text-amber-200 border border-amber-700' };
-  }
-  if (ball.extraType === 'NO_BALL') {
-    return { label: `${ball.totalRuns}NB`, className: 'bg-amber-900/90 text-amber-200 border border-amber-700' };
-  }
-  if (ball.extraType === 'BYE') {
-    return { label: `${ball.totalRuns}B`, className: 'bg-slate-800 text-slate-200 border border-slate-700' };
-  }
-  if (ball.extraType === 'LEG_BYE') {
-    return { label: `${ball.totalRuns}LB`, className: 'bg-slate-800 text-slate-200 border border-slate-700' };
+    return { label: 'W', cls: 'bg-red-600 text-white border-red-700' };
   }
   if (ball.batterRuns === 6) {
-    return { label: '6', className: 'bg-purple-600 text-white' };
+    return { label: '6', cls: 'bg-emerald-600 text-white border-emerald-700' };
   }
   if (ball.batterRuns === 4) {
-    return { label: '4', className: 'bg-emerald-600 text-white' };
+    return { label: '4', cls: 'bg-blue-600 text-white border-blue-700' };
   }
-  return { label: String(ball.totalRuns), className: 'bg-slate-800 text-slate-200' };
+  if (ball.extraType && ball.extraType !== 'NONE') {
+    const short =
+      ball.extraType === 'WIDE'
+        ? 'WD'
+        : ball.extraType === 'NO_BALL'
+          ? 'NB'
+          : ball.extraType === 'LEG_BYE'
+            ? 'LB'
+            : 'B';
+    return { label: short, cls: 'bg-amber-500 text-white border-amber-600' };
+  }
+  if (ball.totalRuns === 0) {
+    return { label: '0', cls: 'bg-slate-200 text-slate-700 border-slate-300' };
+  }
+  return { label: String(ball.totalRuns), cls: 'bg-slate-100 text-slate-800 border-slate-300' };
 }
 
 export default function BallFeed({ balls, loading }) {
+  // Display newest deliveries at the top without mutating canonical ascending store state
+  const orderedBalls = [...balls].sort((a, b) => b.seq - a.seq);
+
   return (
-    <section aria-label="Ball-by-ball feed" className="space-y-3">
-      <div className="flex items-center justify-between">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-          Ball-by-Ball Commentary
+    <section
+      aria-label="Ball-by-ball commentary"
+      className="rounded-xl bg-white border border-slate-200 shadow-sm p-4 sm:p-5"
+    >
+      <div className="flex items-center justify-between gap-2 mb-3 pb-2 border-b border-slate-100">
+        <h2 className="text-sm font-bold uppercase tracking-wider text-slate-800">
+          Live Commentary
         </h2>
-        <span className="text-xs text-slate-500">{balls.length} deliveries</span>
+        <span className="text-xs font-medium text-slate-500">
+          {balls.length} {balls.length === 1 ? 'delivery' : 'deliveries'} • Newest first
+        </span>
       </div>
 
       {loading ? (
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-6 text-center text-sm text-slate-400">
-          Loading deliveries...
+        <div className="space-y-2.5 animate-pulse">
+          <div className="h-14 rounded-lg bg-slate-100" />
+          <div className="h-14 rounded-lg bg-slate-100" />
+          <div className="h-14 rounded-lg bg-slate-100" />
         </div>
-      ) : balls.length === 0 ? (
-        <div className="rounded-xl bg-slate-900 border border-slate-800 p-6 text-center text-sm text-slate-400">
-          No deliveries recorded yet. Waiting for the first ball...
+      ) : orderedBalls.length === 0 ? (
+        <div className="rounded-lg bg-slate-50 border border-slate-200 p-6 text-center text-sm text-slate-500">
+          No deliveries recorded yet. Waiting for the next ball...
         </div>
       ) : (
-        <ol
-          aria-live="polite"
-          className="space-y-2.5 max-h-[34rem] overflow-y-auto pr-1"
-        >
-          {balls.map((b) => {
-            const badge = getBallBadge(b);
+        <ol className="space-y-2.5" aria-live="polite">
+          {orderedBalls.map((ball) => {
+            const badge = getEventBadge(ball);
+            const overLabel = `${Math.max(0, (ball.over ?? 1) - 1)}.${ball.ballInOver ?? ball.ball ?? 0}`;
             return (
               <li
-                key={b.seq}
-                className={`rounded-xl p-3.5 border text-sm space-y-2 ${
-                  b.isWicket
-                    ? 'bg-red-950/20 border-red-900/60'
-                    : b.batterRuns === 4 || b.batterRuns === 6
-                      ? 'bg-emerald-950/15 border-emerald-900/50'
-                      : 'bg-slate-900 border-slate-800'
-                }`}
+                key={ball.seq}
+                className="rounded-lg bg-slate-50/70 border border-slate-200 px-3.5 py-3 space-y-1.5 hover:bg-slate-50 transition-colors"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <span
-                      className={`shrink-0 inline-flex h-8 min-w-[2rem] px-1.5 items-center justify-center rounded-lg font-mono text-xs font-bold ${badge.className}`}
-                    >
-                      {badge.label}
-                    </span>
-                    <div className="min-w-0">
-                      <p className="font-medium text-slate-100 truncate">
-                        {b.bowler} to {b.batsman}
-                      </p>
-                      <p className="text-xs text-slate-400">
-                        Inn {b.innings} • Over {b.over}.{b.ball ?? b.ballInOver} • #{b.seq}
-                        {b.extraType !== 'NONE' ? ` • ${b.extraType}` : ''}
-                        {b.isWicket ? ` • WICKET${b.wicketType ? ` (${b.wicketType})` : ''}` : ''}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="shrink-0 font-mono text-xs text-slate-300">
-                    +{b.totalRuns} run{b.totalRuns === 1 ? '' : 's'}
+                <div className="flex items-start gap-3">
+                  <span
+                    className={`mt-0.5 shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-full border text-xs font-bold ${badge.cls}`}
+                  >
+                    {badge.label}
                   </span>
-                </div>
 
-                {b.commentary && (
-                  <p className="text-xs sm:text-sm text-emerald-300/95 pl-11 leading-relaxed">
-                    {b.commentary}
-                  </p>
-                )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <span className="font-mono font-semibold text-slate-800">
+                        Inn {ball.innings} • {overLabel}
+                      </span>
+                      <span className="text-[11px] font-mono text-slate-400">#{ball.seq}</span>
+                    </div>
+
+                    <p className="text-sm text-slate-800 mt-0.5">
+                      <span className="font-semibold text-slate-900">{ball.bowler}</span> to{' '}
+                      <span className="font-semibold text-slate-900">{ball.batsman}</span>,{' '}
+                      {ball.isWicket ? (
+                        <span className="text-red-600 font-bold">
+                          WICKET ({ball.wicketType || 'OUT'})!
+                        </span>
+                      ) : ball.extraType && ball.extraType !== 'NONE' ? (
+                        <span className="text-amber-700 font-medium">
+                          {ball.extraType.replace('_', ' ')} (+{ball.extras}), {ball.totalRuns} total run(s)
+                        </span>
+                      ) : ball.batterRuns === 0 ? (
+                        <span className="text-slate-600">no run</span>
+                      ) : (
+                        <span className="text-slate-900 font-medium">
+                          {ball.batterRuns} {ball.batterRuns === 1 ? 'run' : 'runs'}
+                        </span>
+                      )}
+                    </p>
+
+                    {ball.commentary && (
+                      <p className="mt-1.5 text-xs sm:text-sm text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1.5 leading-relaxed">
+                        {ball.commentary}
+                      </p>
+                    )}
+                  </div>
+                </div>
               </li>
             );
           })}

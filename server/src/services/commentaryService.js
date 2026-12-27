@@ -1,4 +1,6 @@
-const GEMINI_MODEL = 'gemini-2.0-flash';
+import { getGeminiModel } from '../config/gemini.js';
+import { createGeminiProvider } from './aiProvider.js';
+
 const MAX_TRACKED_KEYS = 5000;
 
 /**
@@ -8,10 +10,13 @@ const MAX_TRACKED_KEYS = 5000;
 export function createCommentaryService({
   prisma,
   apiKey,
+  model = getGeminiModel(),
   timeoutMs = 5000,
   fetchFn = fetch,
+  aiProvider,
   onCommentary,
 } = {}) {
+  const provider = aiProvider ?? createGeminiProvider({ apiKey, model, fetchFn });
   const processedKeys = new Set();
 
   function trackKey(key) {
@@ -23,13 +28,12 @@ export function createCommentaryService({
   }
 
   async function generateCommentaryText(ball) {
-    if (!apiKey) return null;
+    if (!provider.isConfigured()) return null;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`;
       const deliveryData = {
         innings: ball.innings,
         over: ball.over,
@@ -53,21 +57,15 @@ export function createCommentaryService({
         `Delivery: ${JSON.stringify(deliveryData)}`,
       ].join('\n');
 
-      const res = await fetchFn(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.4, maxOutputTokens: 80 },
-        }),
+      const result = await provider.generateText({
+        prompt,
+        temperature: 0.4,
+        maxOutputTokens: 80,
         signal: controller.signal,
       });
 
-      if (!res.ok) return null;
-
-      const data = await res.json();
-      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-      return validateCommentaryText(rawText, ball);
+      if (!result.ok) return null;
+      return validateCommentaryText(result.text, ball);
     } catch {
       return null;
     } finally {

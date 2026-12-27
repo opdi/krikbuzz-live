@@ -730,3 +730,62 @@ test('CAUGHT_AND_BOWLED validation handles explicit dismissedPlayer, bowler-only
     'I cannot answer that from the stored match data.'
   );
 });
+
+test('Deterministic handlers answer team runs, wickets fallen, and top scorer (including ties) without Gemini', async () => {
+  await recordBall(prisma, TEST_MATCH_ID, {
+    innings: 1, over: 1, ballInOver: 1, batterRuns: 6, extras: 0, extraType: 'NONE',
+    totalRuns: 6, isWicket: false, isLegal: true, batsman: 'R. Sharma', bowler: 'M. Starc',
+  });
+  await recordBall(prisma, TEST_MATCH_ID, {
+    innings: 1, over: 1, ballInOver: 2, batterRuns: 4, extras: 0, extraType: 'NONE',
+    totalRuns: 4, isWicket: false, isLegal: true, batsman: 'V. Kohli', bowler: 'M. Starc',
+  });
+  await recordBall(prisma, TEST_MATCH_ID, {
+    innings: 1, over: 1, ballInOver: 3, batterRuns: 0, extras: 0, extraType: 'NONE',
+    totalRuns: 0, isWicket: true, wicketType: 'BOWLED', isLegal: true, batsman: 'V. Kohli', bowler: 'M. Starc',
+  });
+
+  let geminiCalled = false;
+  const service = createAskService({
+    prisma,
+    apiKey: 'fake-key',
+    fetchFn: async () => {
+      geminiCalled = true;
+      throw new Error('Should not call Gemini for deterministic queries');
+    },
+  });
+
+  const runsRes = await service.askMatch(TEST_MATCH_ID, 'How many runs did India score?');
+  assert.match(runsRes.answer, /Innings 1 score is 10\/1 in 0\.3 overs/);
+
+  const wicketsRes = await service.askMatch(TEST_MATCH_ID, 'How many wickets have fallen?');
+  assert.match(wicketsRes.answer, /Innings 1 has 1 wicket\(s\) fallen/);
+
+  const topRes = await service.askMatch(TEST_MATCH_ID, 'Who scored the most runs?');
+  assert.match(topRes.answer, /R\. Sharma has scored the most runs with 6 run\(s\) off 1 ball\(s\) faced/);
+
+  // Add 2 more runs for V. Kohli to create a tie at 6 runs
+  await recordBall(prisma, TEST_MATCH_ID, {
+    innings: 1, over: 1, ballInOver: 4, batterRuns: 2, extras: 0, extraType: 'NONE',
+    totalRuns: 2, isWicket: false, isLegal: true, batsman: 'V. Kohli', bowler: 'M. Starc',
+  });
+
+  const tiedRes = await service.askMatch(TEST_MATCH_ID, 'Who is the top scorer?');
+  assert.match(tiedRes.answer, /Top scorers are tied at 6 run\(s\): R\. Sharma \(6 run\(s\) off 1 ball\(s\)\) and V\. Kohli \(6 run\(s\) off 3 ball\(s\)\)\./);
+  assert.equal(geminiCalled, false);
+});
+
+test('validateGroundedAnswer rejects incomplete LLM fragments such as "Based on the match"', () => {
+  const ev = buildMatchEvidence(
+    { id: TEST_MATCH_ID, teamA: 'India', teamB: 'Australia', currentInnings: 1 },
+    [{
+      seq: 1, innings: 1, over: 1, ballInOver: 1, batsman: 'V. Kohli', bowler: 'M. Starc',
+      batterRuns: 4, extras: 0, extraType: 'NONE', totalRuns: 4, isLegal: true, isWicket: false, wicketType: null,
+    }],
+    'Summarize the match.'
+  );
+
+  assert.equal(validateGroundedAnswer('Based on the match', ev), 'I cannot answer that from the stored match data.');
+  assert.equal(validateGroundedAnswer('India.', ev), 'I cannot answer that from the stored match data.');
+  assert.equal(validateGroundedAnswer('India are 4/0 in 0.1 overs.', ev), 'India are 4/0 in 0.1 overs.');
+});

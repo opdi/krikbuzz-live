@@ -6,13 +6,14 @@ import { ensureDemoMatch } from './services/matchService.js';
 import { createSimulatorManager } from './services/simulatorService.js';
 import { createWsHub } from './ws/wsServer.js';
 import { createCommentaryService } from './services/commentaryService.js';
+import { createAiProvider } from './services/aiProvider.js';
 
 const env = loadEnv();
 const server = http.createServer();
 const wsHub = createWsHub({ server, prisma });
 const commentaryService = createCommentaryService({
   prisma,
-  apiKey: env.GEMINI_API_KEY,
+  aiProvider: createAiProvider({ env }),
   onCommentary: (matchId, payload) => wsHub.broadcastCommentary(matchId, payload),
 });
 const simulator = createSimulatorManager({
@@ -35,8 +36,9 @@ server.on('request', app);
 
 async function start() {
   await ensureDemoMatch(prisma);
-  simulator.startSimulator('demo', { intervalMs: 2500 });
-
+  if (process.env.DISABLE_DEMO_SIMULATOR !== 'true') {
+    simulator.startSimulator('demo', { intervalMs: 2500 });
+}
   server.listen(env.PORT, () => {
     console.log(`KRikbuzz Live server listening on port ${env.PORT}`);
   });

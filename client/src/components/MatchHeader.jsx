@@ -1,79 +1,85 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 
-const STATUS_CONFIG = {
-  connected: {
-    label: 'Live',
-    dotClass: 'bg-emerald-400',
-    badgeClass: 'bg-emerald-950/80 text-emerald-300 border-emerald-800',
-  },
-  connecting: {
-    label: 'Connecting',
-    dotClass: 'bg-amber-400',
-    badgeClass: 'bg-amber-950/80 text-amber-300 border-amber-800',
-  },
-  disconnected: {
-    label: 'Reconnecting',
-    dotClass: 'bg-slate-400',
-    badgeClass: 'bg-slate-800 text-slate-300 border-slate-700',
-  },
-  error: {
-    label: 'Connection Error',
-    dotClass: 'bg-red-400',
-    badgeClass: 'bg-red-950/80 text-red-300 border-red-800',
-  },
+const WS_BADGE = {
+  connected: { label: 'LIVE', dot: 'bg-emerald-400', text: 'text-emerald-100 bg-emerald-900/60 border-emerald-700' },
+  connecting: { label: 'Connecting', dot: 'bg-amber-400', text: 'text-amber-100 bg-amber-900/60 border-amber-700' },
+  reconnecting: { label: 'Reconnecting', dot: 'bg-amber-400', text: 'text-amber-100 bg-amber-900/60 border-amber-700' },
+  disconnected: { label: 'Offline', dot: 'bg-slate-400', text: 'text-slate-200 bg-slate-800 border-slate-700' },
+  error: { label: 'Stream Error', dot: 'bg-red-400', text: 'text-red-100 bg-red-900/60 border-red-700' },
 };
 
-export default function MatchHeader({ wsStatus, user, onLogout }) {
-  const status = STATUS_CONFIG[wsStatus] ?? STATUS_CONFIG.disconnected;
+export default function MatchHeader({ wsStatus, user, onLogout, selectedMatchId }) {
+  const badge = WS_BADGE[wsStatus] ?? WS_BADGE.disconnected;
+  const location = useLocation();
+  const matchPath = selectedMatchId ? `/match/${selectedMatchId}` : '/match';
 
   return (
-    <header className="border-b border-slate-800 bg-slate-900/70 backdrop-blur">
-      <div className="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-600 font-bold text-white text-sm">
-            KB
-          </span>
-          <div>
-            <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-100">
-              KRikbuzz Live
-            </h1>
-            <p className="text-xs text-slate-400">Real-Time Match Centre</p>
-          </div>
+    <header className="sticky top-0 z-30 bg-[#009270] text-white shadow-md">
+      <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-6 min-w-0">
+          <Link to="/" className="flex items-center gap-2 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white rounded">
+            <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#009270] font-black text-sm shadow-sm">
+              KL
+            </span>
+            <span className="font-extrabold text-base sm:text-lg tracking-tight">
+              Krikbuzz <span className="font-normal text-emerald-100">Live</span>
+            </span>
+          </Link>
+
+          <nav aria-label="Main navigation" className="hidden md:flex items-center gap-1 text-sm font-medium">
+            <Link
+              to="/"
+              className={`px-3 py-1.5 rounded-md transition-colors ${
+                location.pathname === '/' ? 'bg-white/20 text-white' : 'text-emerald-50 hover:bg-white/10'
+              }`}
+            >
+              Home
+            </Link>
+            <Link
+              to={matchPath}
+              className={`px-3 py-1.5 rounded-md transition-colors ${
+                location.pathname.startsWith('/match') ? 'bg-white/20 text-white' : 'text-emerald-50 hover:bg-white/10'
+              }`}
+            >
+              Match Centre
+            </Link>
+          </nav>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-2.5 shrink-0">
           <span
+            role="status"
             aria-live="polite"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${status.badgeClass}`}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${badge.text}`}
           >
-            <span className={`h-2 w-2 rounded-full ${status.dotClass}`} />
-            {status.label}
+            <span className={`h-2 w-2 rounded-full ${badge.dot}`} />
+            {badge.label}
           </span>
 
           {user ? (
-            <div className="flex items-center gap-2 text-sm">
-              <span className="text-slate-300 truncate max-w-[140px] sm:max-w-none">
-                {user.name} <span className="text-xs text-slate-400">({user.role})</span>
+            <div className="flex items-center gap-2">
+              <span className="hidden sm:inline text-xs font-medium text-emerald-50">
+                {user.name}
               </span>
               <button
                 type="button"
                 onClick={onLogout}
-                className="rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                className="rounded-md bg-slate-900/30 hover:bg-slate-900/50 border border-white/20 px-2.5 py-1 text-xs font-semibold text-white transition-colors"
               >
-                Log out
+                Logout
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2 text-sm">
+            <div className="flex items-center gap-1.5">
               <Link
                 to="/login"
-                className="rounded-lg bg-slate-800 hover:bg-slate-700 px-3 py-1.5 text-xs font-medium text-slate-200 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                className="rounded-md bg-white/15 hover:bg-white/25 px-2.5 py-1 text-xs font-semibold text-white transition-colors"
               >
                 Log in
               </Link>
               <Link
                 to="/signup"
-                className="rounded-lg bg-emerald-600 hover:bg-emerald-500 px-3 py-1.5 text-xs font-medium text-white transition focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                className="rounded-md bg-slate-900 hover:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-white transition-colors"
               >
                 Sign up
               </Link>

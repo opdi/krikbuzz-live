@@ -1,4 +1,4 @@
-import { recordBall } from './matchService.js';
+import { recordBall, withMatchLock } from './matchService.js';
 
 const BATSMEN = ['R. Sharma', 'V. Kohli', 'S. Yadav', 'H. Pandya', 'R. Jadeja'];
 const BOWLERS = ['M. Starc', 'P. Cummins', 'J. Hazlewood', 'A. Zampa'];
@@ -40,19 +40,52 @@ export function computeNextDeliveryPosition(existingBalls, maxOversPerInnings = 
 
   let innings = currentInnings;
   let effectiveLegalCount = legalCount;
+  let shouldReset = false;
 
   if (legalCount >= maxOversPerInnings * 6 || wickets >= 10) {
-    innings = currentInnings === 1 ? 2 : 1;
-    effectiveLegalCount = 0;
+    if (currentInnings === 1) {
+      innings = 2;
+      effectiveLegalCount = 0;
+    } else {
+      innings = 1;
+      effectiveLegalCount = 0;
+      shouldReset = true;
+    }
   }
 
   return {
     innings,
     legalCountBefore: effectiveLegalCount,
+    shouldReset,
   };
 }
 
-export function buildDeliveryFromOutcome({ innings, legalCountBefore, outcome, seqHint = 0 }) {
+export function computeInningsStrikeState(inningsBalls) {
+  let striker = BATSMEN[0];
+  let nonStriker = BATSMEN[1];
+  let nextBatterIdx = 2;
+  let legalCount = 0;
+
+  for (const b of inningsBalls) {
+    if (b.isWicket) {
+      striker = BATSMEN[nextBatterIdx % BATSMEN.length];
+      nextBatterIdx += 1;
+    } else if ((b.batterRuns ?? 0) % 2 === 1) {
+      [striker, nonStriker] = [nonStriker, striker];
+    }
+
+    if (b.isLegal) {
+      legalCount += 1;
+      if (legalCount % 6 === 0) {
+        [striker, nonStriker] = [nonStriker, striker];
+      }
+    }
+  }
+
+  return { striker, nonStriker };
+}
+
+export function buildDeliveryFromOutcome({ innings, legalCountBefore, outcome, batsman, bowler }) {
   const nextLegalCount = outcome.isLegal ? legalCountBefore + 1 : legalCountBefore;
   const over = outcome.isLegal
     ? Math.floor((nextLegalCount - 1) / 6) + 1
@@ -62,8 +95,8 @@ export function buildDeliveryFromOutcome({ innings, legalCountBefore, outcome, s
     : (legalCountBefore % 6) + 1;
 
   const totalRuns = outcome.batterRuns + outcome.extras;
-  const batsman = BATSMEN[seqHint % BATSMEN.length];
-  const bowler = BOWLERS[Math.floor(seqHint / 6) % BOWLERS.length];
+  const resolvedBatsman = batsman ?? BATSMEN[0];
+  const resolvedBowler = bowler ?? BOWLERS[(over - 1) % BOWLERS.length];
 
   return {
     innings,
@@ -76,8 +109,8 @@ export function buildDeliveryFromOutcome({ innings, legalCountBefore, outcome, s
     isWicket: outcome.isWicket,
     wicketType: outcome.wicketType ?? null,
     isLegal: outcome.isLegal,
-    batsman,
-    bowler,
+    batsman: resolvedBatsman,
+    bowler: resolvedBowler,
   };
 }
 
@@ -88,16 +121,33 @@ export function createSimulatorManager({ prisma, onBall }) {
     const existingBalls = await prisma.ball.findMany({
       where: { matchId },
       orderBy: { seq: 'asc' },
-      select: { seq: true, innings: true, isLegal: true, isWicket: true },
+      select: { seq: true, innings: true, isLegal: true, isWicket: true, batterRuns: true },
     });
 
-    const { innings, legalCountBefore } = computeNextDeliveryPosition(existingBalls);
+    const { innings, legalCountBefore, shouldReset } = computeNextDeliveryPosition(existingBalls);
+    let activeInningsBalls = existingBalls.filter((b) => b.innings === innings);
+
+    if (shouldReset && matchId === 'demo') {
+      await withMatchLock(matchId, async () => {
+        await prisma.$transaction(async (tx) => {
+          await tx.ball.deleteMany({ where: { matchId: 'demo' } });
+          await tx.prediction.deleteMany({ where: { matchId: 'demo' } });
+          await tx.match.update({
+            where: { id: 'demo' },
+            data: { currentInnings: 1, status: 'LIVE' },
+          });
+        });
+      });
+      activeInningsBalls = [];
+    }
+
+    const { striker } = computeInningsStrikeState(activeInningsBalls);
     const outcome = forcedOutcome ?? pickRandomOutcome();
     const delivery = buildDeliveryFromOutcome({
       innings,
       legalCountBefore,
       outcome,
-      seqHint: existingBalls.length,
+      batsman: striker,
     });
 
     const ball = await recordBall(prisma, matchId, delivery);
